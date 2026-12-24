@@ -1,0 +1,3 @@
+NSCameraUsageDescription = "TierAkte nutzt die Kamera, um Impfpässe, Tierarztrechnungen, Futteretiketten und Chip-Nachweise lokal per OCR zu scannen.";
+NSPhotoLibraryUsageDescription = "TierAkte importiert ausgewählte Fotos von Belegen lokal.";
+NSFaceIDUsageDescription = "Mit Face ID entsperrst du TierAkte.";

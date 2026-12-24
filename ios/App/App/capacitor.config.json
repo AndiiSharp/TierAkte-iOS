@@ -1,0 +1,29 @@
+{
+	"appId": "de.tierakte.ios",
+	"appName": "TierAkte",
+	"webDir": "www",
+	"backgroundColor": "#071615",
+	"ios": {
+		"contentInset": "never",
+		"backgroundColor": "#071615",
+		"scrollEnabled": false,
+		"webContentsDebuggingEnabled": false
+	},
+	"plugins": {
+		"SplashScreen": {
+			"launchAutoHide": true,
+			"launchShowDuration": 400,
+			"launchFadeOutDuration": 250,
+			"backgroundColor": "#071615",
+			"showSpinner": false
+		}
+	},
+	"packageClassList": [
+		"FilesystemPlugin",
+		"HapticsPlugin",
+		"LocalNotificationsPlugin",
+		"SharePlugin",
+		"SplashScreenPlugin",
+		"StatusBarPlugin"
+	]
+}
