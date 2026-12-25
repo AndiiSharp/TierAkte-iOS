@@ -2,10 +2,10 @@
   "appId": "de.tierakte.ios",
   "appName": "TierAkte",
   "webDir": "www",
-  "backgroundColor": "#071615",
+  "backgroundColor": "#F2FBF9",
   "ios": {
     "contentInset": "never",
-    "backgroundColor": "#071615",
+    "backgroundColor": "#F2FBF9",
     "scrollEnabled": false,
     "webContentsDebuggingEnabled": false
   },
@@ -14,7 +14,7 @@
       "launchAutoHide": true,
       "launchShowDuration": 400,
       "launchFadeOutDuration": 250,
-      "backgroundColor": "#071615",
+      "backgroundColor": "#F2FBF9",
       "showSpinner": false
     }
   }

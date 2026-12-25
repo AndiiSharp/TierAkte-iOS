@@ -1085,3 +1085,80 @@ export const PetReportExporter = {
     return bytes;
   },
 };
+
+// ---------- Tagesroutine, Serie und Aktensuche (v2.0, gleich wie Android) ----------
+export const CareRoutineEngine = {
+  feedingTitle: (plan) => "Gefüttert: " + plan.foodName,
+  medicationTitle: (med) => "Medikament gegeben: " + med.name,
+
+  /** 0 = heute nicht planbar (nach Bedarf oder im längeren Abstand noch nicht wieder fällig). */
+  dosesToday(med, day) {
+    if (!med.isActive || med.isDeleted || med.startEpochDay > day) return 0;
+    if (med.endEpochDay >= 1 && med.endEpochDay < day) return 0;
+    const f = String(med.frequency || "").toLowerCase();
+    const m = f.match(/(\d+)\s*(?:x|×|mal)\s*(?:täglich|tägl|am tag|pro tag|\/\s*tag)/);
+    if (m) return Math.min(12, Math.max(1, Number(m[1])));
+    if (f.includes("bedarf")) return 0;
+    const gap = f.includes("monat") ? 30 : f.includes("woche") || f.includes("wöchentlich") ? 7 : /2 tage|zweiten tag|2\. tag/.test(f) ? 2 : 1;
+    const last = med.lastGivenEpochDay || 0;
+    return !last || last === day || last + gap <= day ? 1 : 0;
+  },
+
+  today({ pets, foodPlans, medications, careLogs }, day) {
+    const names = new Map(pets.map((p) => [p.id, p.name]));
+    const logs = careLogs.filter((l) => l.logEpochDay === day);
+    const count = (petId, title) => logs.filter((l) => l.petId === petId && l.title === title).length;
+    const meds = medications.filter((m) => names.has(m.petId)).map((m) => ({ kind: "MEDICATION", entityId: m.id, petName: names.get(m.petId), title: m.name, detail: m.dosage + " · " + m.frequency, done: count(m.petId, this.medicationTitle(m)), target: this.dosesToday(m, day) })).filter((x) => x.target > 0);
+    const food = foodPlans.filter((p) => p.isActive && names.has(p.petId)).map((p) => {
+      const meals = Math.max(p.mealsPerDay, 1);
+      return { kind: "FEEDING", entityId: p.id, petName: names.get(p.petId), title: p.foodName, detail: Math.max(Math.trunc(p.dailyGrams / meals), 1) + " g je Mahlzeit", done: count(p.petId, this.feedingTitle(p)), target: meals };
+    });
+    return [...meds, ...food].sort((a, b) => (a.done >= a.target) - (b.done >= b.target) || a.petName.localeCompare(b.petName, "de"));
+  },
+
+  progress(items) {
+    const target = items.reduce((n, i) => n + i.target, 0);
+    return target ? items.reduce((n, i) => n + Math.min(i.done, i.target), 0) / target : 0;
+  },
+
+  /** Tage in Folge mit mindestens einem Eintrag. Ein noch leerer heutiger Tag bricht die Serie nicht. */
+  streak(logs, petIds, day) {
+    const days = new Set(logs.filter((l) => petIds.has(l.petId)).map((l) => l.logEpochDay));
+    let x = days.has(day) ? day : day - 1, n = 0;
+    while (days.has(x)) { n++; x--; }
+    return n;
+  },
+
+  lastDays(logs, petIds, day, count = 14) {
+    return Array.from({ length: count }, (_, i) => { const x = day - (count - 1 - i); return { epochDay: x, count: logs.filter((l) => petIds.has(l.petId) && l.logEpochDay === x).length }; });
+  },
+
+  /** Alle Suchwörter müssen im selben Datensatz vorkommen; neueste Treffer zuerst. */
+  search(query, st, limit = 30) {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.join("").length < 2) return [];
+    const names = new Map(st.pets.filter((p) => !p.isDeleted).map((p) => [p.id, p.name])), hits = [];
+    const add = (petId, type, title, detail, day, ...more) => {
+      const pet = names.get(petId) ?? "Haushalt";
+      const hay = [pet, type, title, detail, ...more].join(" ").toLowerCase();
+      if (words.every((w) => hay.includes(w))) hits.push({ petName: pet, type, title, detail, epochDay: day });
+    };
+    const j = (...a) => a.filter(Boolean).join(" · "), live = (l) => l.filter((x) => !x.isDeleted);
+    live(st.vaccinations).forEach((x) => add(x.petId, "Impfung", x.vaccineName, j(x.productName, x.vetName, x.batchNumber), x.administeredEpochDay, x.notes));
+    live(st.parasites).forEach((x) => add(x.petId, "Prophylaxe", x.productName, x.applicationForm || "", x.administeredEpochDay, x.notes));
+    live(st.medications).forEach((x) => add(x.petId, "Medikament", x.name, j(x.dosage, x.frequency), x.startEpochDay, x.activeIngredient, x.notes));
+    live(st.vetVisits).forEach((x) => add(x.petId, "Tierarztbesuch", x.reason, j(x.diagnosis, x.vetName), x.visitEpochDay, x.treatment, x.notes));
+    live(st.expenses).forEach((x) => add(x.petId, "Ausgabe", x.title, PetHealthScoreEngine.formatEuro(x.amountCents), x.expenseEpochDay, x.notes));
+    st.careLogs.forEach((x) => add(x.petId, "Tagebuch", x.title, x.notes || "", x.logEpochDay));
+    live(st.documents).forEach((x) => add(x.petId, "Dokument", x.title, x.ocrSummary || "", x.documentEpochDay, x.ocrRawText));
+    return hits.sort((a, b) => b.epochDay - a.epochDay).slice(0, limit);
+  },
+};
+
+/** Offener JSON-Import: lehnt fremde Dateien ab, bevor vorhandene Daten ersetzt werden. */
+export function parsePlainBackup(raw) {
+  let p; try { p = JSON.parse(raw); } catch { throw new Error("Keine TierAkte-Daten in dieser Datei."); }
+  if (p?.appId !== "de.tierakte.app" || !Array.isArray(p.pets) || !p.pets.length) throw new Error("Keine TierAkte-Daten in dieser Datei.");
+  for (const k of BACKUP_LISTS) if (!Array.isArray(p[k])) p[k] = [];
+  return p;
+}

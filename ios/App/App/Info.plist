@@ -7,13 +7,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>de</string>
 	<key>CFBundleLocalizations</key>
-	<array><string>de</string><string>en</string></array>
+	<array><string>de</string></array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>TierAkte nutzt die Kamera, um Impfpässe, Tierarztrechnungen, Futteretiketten und Chip-Nachweise lokal per OCR zu scannen. Alle Bilder bleiben auf deinem Gerät.</string>
+	<string>TierAkte nutzt die Kamera, um Impfpässe und Belege zu scannen. Die Bilder bleiben auf deinem Gerät.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>TierAkte liest von dir ausgewählte Fotos von Belegen und Dokumenten lokal per OCR ein. Alle Bilder bleiben auf deinem Gerät.</string>
+	<string>TierAkte liest von dir ausgewählte Fotos von Impfpässen und Belegen ein. Die Bilder bleiben auf deinem Gerät.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Mit Face ID entsperrst du TierAkte.</string>
 	<key>CFBundleDisplayName</key>

@@ -9,7 +9,7 @@ export function defaultSettings() {
   return {
     onboardingDone: false,
     palette: "WALDPFOTE",
-    darkMode: true,
+    darkMode: false,
     depth3dEnabled: true,
     highContrast: false,
     reducedMotion: false,
@@ -56,6 +56,8 @@ export function seedDefaults(st) {
 export function saveState(st) {
   localStorage.setItem(KEY, JSON.stringify(st));
 }
+export const savedRaw = () => localStorage.getItem(KEY);
+export const clearState = () => localStorage.removeItem(KEY);
 
 export function allocId(st) {
   let max = 0;

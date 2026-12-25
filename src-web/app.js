@@ -1,6 +1,10 @@
-// TierAkte iOS – UI & App-Logik (Vanilla JS), portiert aus TierAkte Android v1.0.
+// TierAkte iOS – UI & App-Logik (Vanilla JS).
 import * as D from "./domain.js";
-import { allocId, loadState, saveState, seedDefaults, LISTS } from "./store.js";
+import { allocId, clearState, loadState, savedRaw, saveState, seedDefaults, LISTS } from "./store.js";
+import { icon, notify, num, revealActive, theme } from "./kit.js";
+
+const VERSION = "2.0.0";
+const WEB = "https://andiisharp.github.io/TierAkte-iOS/";
 
 const {
   PetSpecies, PetSex, DogSizeClass, ParasiteType, ExpenseCategory, GotRate, CareLogCategory, DocumentCategory, AlertUrgency,
@@ -11,7 +15,7 @@ const {
   hashPin, bytesToBase64, base64ToBytes, todayEpochDay, isoDate, epochDayFromIso, plusMonths, symptoms,
   breedTemplates, vaccineTemplates, parasiteTemplates, toxicItems, emergencyGuides, euTravelRules, countryOrientations,
   bcsLevels, vitalCheckSteps, labValues, lifeStageChecks, seasonalCalendar, gotReferenceProcedures, checklistGroupLabels,
-  dentalStages, groomingProfiles, painSignalGuides, settlingRule333, behaviorGuides, roomHazardAudits, eliminationPhases, commonAllergens,
+  CareRoutineEngine, parsePlainBackup, dentalStages, groomingProfiles, painSignalGuides, settlingRule333, behaviorGuides, roomHazardAudits, eliminationPhases, commonAllergens,
 } = D;
 
 const Cap = window.Capacitor?.Plugins || {};
@@ -30,6 +34,7 @@ let toxicCat = "ALL";
 let behaviorQuery = "";
 let labQuery = "";
 let diaryQuery = "";
+let recordQuery = "";
 let dentalStage = 0;
 let travel = { days: 7, daily: 0, abroad: false, species: null };
 let calcState = {};
@@ -37,41 +42,18 @@ let seasonMonth = new Date().getMonth() + 1;
 
 const persist = () => saveState(state);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const num = (v, def = 0) => { const n = Number(String(v ?? "").replace(",", ".")); return Number.isFinite(n) ? n : def; };
 const euro = (c) => F.formatEuro(c);
 const grams = (g) => F.formatGrams(g);
 const fdate = (d) => F.formatEpochDay(d);
 const today = () => todayEpochDay();
 const speciesInfo = (s) => PetSpecies[F.speciesOf(s)];
 
-function toast(msg) {
-  const r = document.getElementById("toast-root");
-  r.innerHTML = '<div class="toast">' + esc(msg) + "</div>";
-  clearTimeout(window.__taT);
-  window.__taT = setTimeout(() => { r.innerHTML = ""; }, 2800);
-}
+const toast = (msg, undo) => notify(msg, undo);
 function haptic() { try { Cap.Haptics?.impact({ style: "LIGHT" }); } catch {} }
 
 function applyTheme() {
   const w = PALETTES.find((c) => c.id === state.settings.palette) || PALETTES[0];
-  const root = document.documentElement.style;
-  const dark = state.settings.darkMode !== false;
-  const hc = state.settings.highContrast;
-  root.setProperty("--accent", w.accent);
-  root.setProperty("--accent-2", w.accent2);
-  root.setProperty("--bg", hc && dark ? "#0D0D0D" : dark ? w.bg : w.lightBg);
-  root.setProperty("--surface", hc && dark ? "#1B1B1B" : dark ? w.surface : "#ffffff");
-  root.setProperty("--surface-2", dark ? w.surface : "#F1F5F9");
-  root.setProperty("--text", dark ? "#F8FAFC" : "#0F172A");
-  root.setProperty("--muted", dark ? "#CBD5E1" : "#334155");
-  root.setProperty("--hero-start", w.bg);
-  root.setProperty("--hero-mid", w.surface);
-  root.setProperty("--hero-end", dark ? w.surface : w.lightBg);
-  document.body.style.background = dark ? w.bg : w.lightBg;
-  document.body.style.color = dark ? "#F8FAFC" : "#0F172A";
-  document.body.classList.toggle("flat", !state.settings.depth3dEnabled);
-  document.body.classList.toggle("reduced-motion", !!state.settings.reducedMotion);
-  document.body.classList.toggle("light", !dark);
+  theme({ accent: w.accent, accent2: w.accent2, lightBg: w.lightBg, darkBg: w.bg, darkCard: w.surface, dark: state.settings.darkMode !== false, highContrast: state.settings.highContrast, reducedMotion: state.settings.reducedMotion });
 }
 
 function openModal(html, bind) {
@@ -131,7 +113,7 @@ function trashCount() {
 }
 
 // ---------- Erinnerungen (lokale iOS-Mitteilungen) ----------
-async function rescheduleReminders() {
+async function rescheduleReminders(ask = false) {
   const LN = Cap.LocalNotifications;
   if (!LN) return;
   try {
@@ -139,30 +121,33 @@ async function rescheduleReminders() {
     const ids = (pending.notifications || []).filter((n) => n.id >= 4100 && n.id < 4200).map((n) => ({ id: n.id }));
     if (ids.length) await LN.cancel({ notifications: ids });
     if (!state.settings.remindersEnabled || activePets().length === 0) return;
-    const perm = await LN.requestPermissions();
+    const perm = ask === true ? await LN.requestPermissions() : await LN.checkPermissions();
     if (perm.display !== "granted") return;
     const notifications = [];
     for (let d = 0; d < 14; d++) {
       const day = today() + d;
       const list = F.buildAlerts({ pets: activePets(), vaccinations: state.vaccinations, parasites: state.parasites, medications: state.medications,
-        foodPlans: state.foodPlans, vetVisits: state.vetVisits, leadDays: state.settings.reminderLeadDays }).filter((a) => a.urgency !== "INFO");
-      if (!list.length) break;
+        foodPlans: state.foodPlans, vetVisits: state.vetVisits, leadDays: state.settings.reminderLeadDays, todayEpochDay: day }).filter((a) => a.urgency !== "INFO");
+      if (!list.length) continue;
       const first = list[0];
       const text = list.length === 1 ? first.petName + ": " + first.title + " — " + first.subtitle
         : list.length + " Vorsorge-/Pflegepunkte stehen an (u. a. " + first.petName + ": " + first.title + ")";
       const at = new Date();
       at.setDate(at.getDate() + d);
       at.setHours(9, 0, 0, 0);
-      if (at.getTime() <= Date.now() + 60000) { if (d === 0) at.setTime(Date.now() + 5 * 60000); else continue; }
+      if (at.getTime() <= Date.now() + 60000) continue;
       notifications.push({ id: 4100 + d, title: "TierAkte Vorsorge-Radar", body: text, schedule: { at, allowWhileIdle: true } });
     }
     if (notifications.length) await LN.schedule({ notifications });
   } catch {}
 }
 
-function changed(msg) {
+/** Speichert und meldet. Mit undoable lässt sich genau dieser Schritt auf den zuletzt gespeicherten Stand zurücknehmen. */
+function changed(msg, undoable = false) {
+  const before = undoable ? savedRaw() : null;
   persist();
-  if (msg) toast(msg);
+  if (undoable) haptic();
+  if (msg) toast(msg, before ? () => { state = JSON.parse(before); changed("Rückgängig gemacht."); } : undefined);
   render();
   rescheduleReminders();
 }
@@ -192,13 +177,11 @@ function bindModalSave(fn) {
 function renderOnboarding() {
   const app = document.getElementById("app");
   const popular = breedTemplates.slice(0, 8);
-  app.innerHTML = '<div class="onboarding"><div class="card hero-card"><div style="font-size:44px">🐾</div><h1>Willkommen bei TierAkte</h1>'
-    + '<p>Dein 100 % Offline-Cockpit für Haustier-Gesundheit, Impfpass, Gewicht, Futter &amp; Tierarztkosten.</p>'
-    + '<p class="muted">Alles für deine Tiere — ohne Cloud &amp; ohne Internet</p>'
-    + '<div class="small">• Impfpass-Radar (STIKO-Vet-Orientierung) &amp; Parasitenprophylaxe<br>• Gewichtskurve, BCS-Check &amp; Futter-Vorrat mit RER/MER-Rechner<br>• Kamera &amp; Offline-OCR für Tierarztrechnungen, Impfpässe &amp; Mikrochips<br>• Gift-Lexikon (45 Lebensmittel &amp; Pflanzen) + 18 Erste-Hilfe-Guides<br>• PDF-Gesundheitsakte, Sitter-Plan &amp; AES-256-verschlüsseltes Backup</div></div>'
-    + '<div class="card"><h3>Direkt erstes Tier anlegen (optional)</h3>' + field("obName", "Name deines Tieres (z. B. Luna, Bello)")
+  app.innerHTML = '<div class="onboarding"><div class="card hero-card"><h1>Willkommen bei TierAkte</h1>'
+    + '<p>Impfungen, Medikamente, Futter und Tierarztkosten für alle deine Tiere an einem Ort.</p>'
+    + '<p>Kein Konto, keine Werbung. Alles bleibt auf deinem Gerät.</p></div>'
+    + '<div class="card"><h3>Dein erstes Tier</h3>' + field("obName", "Name deines Tieres (z. B. Luna, Bello)")
     + '<div class="muted">Beliebte Vorlagen:</div><div class="row-wrap" id="obTpl">' + popular.map((t) => '<button class="chip" data-tpl="' + esc(t.id) + '">' + speciesInfo(t.species).emoji + " " + esc(t.title) + "</button>").join("") + "</div></div>"
-    + '<div class="card"><b>100 % Lokal &amp; Privat</b><p class="small">TierAkte sendet keine Daten ins Internet. Alle Fotos, Belege, Chipnummern und Gesundheitsdaten bleiben ausschließlich auf deinem Gerät. Optional kannst du unter Tresor eine PIN-/Face-ID-Sperre einschalten.</p></div>'
     + '<button class="btn btn-primary btn-block" id="obStart">Loslegen</button></div>';
   let chosen = null;
   document.querySelectorAll("[data-tpl]").forEach((b) => b.onclick = () => {
@@ -209,12 +192,13 @@ function renderOnboarding() {
     if (chosen) createPetFromTemplate(breedTemplates.find((t) => t.id === chosen), val("obName"));
     state.settings.onboardingDone = true;
     changed();
+    rescheduleReminders(true);
   };
 }
 
 function renderLock() {
   const app = document.getElementById("app");
-  app.innerHTML = '<div class="lock-screen"><div style="font-size:44px">🔒</div><h2>TierAkte ist gesperrt</h2><p class="muted">Bitte PIN eingeben oder biometrisch entsperren.</p>'
+  app.innerHTML = '<div class="lock-screen">' + icon("lock") + '<h2>TierAkte ist gesperrt</h2><p class="muted">Bitte PIN eingeben oder biometrisch entsperren.</p>'
     + '<input id="pinIn" type="password" inputmode="numeric" maxlength="8" placeholder="PIN" style="max-width:220px;text-align:center;font-size:22px;letter-spacing:6px" />'
     + '<div class="row-wrap" style="justify-content:center"><button class="btn btn-primary" id="pinOk">Entsperren</button>'
     + (state.settings.biometricEnabled ? '<button class="btn" id="bioOk">Mit Face ID / Biometrie entsperren</button>' : "") + '</div><p class="danger" id="pinErr"></p></div>';
@@ -235,22 +219,28 @@ async function biometricUnlock() {
 }
 
 // ---------- Rahmen ----------
-const TABS = [["📊", "Cockpit"], ["🐾", "Tiere"], ["⚖️", "Gewicht"], ["🧮", "Kosten"], ["📚", "Wissen"], ["🗂️", "Tresor"]];
+const TABS = [["home", "Heute"], ["paw", "Tiere"], ["heart", "Pflege"], ["coins", "Kosten"], ["book", "Wissen"], ["folder", "Akte"]];
 
+const view = { at: "", top: 0 };
 function render() {
+  view.top = document.getElementById("content")?.scrollTop ?? 0;
   applyTheme();
   const app = document.getElementById("app");
   if (!state.settings.onboardingDone) return renderOnboarding();
   if (locked) return renderLock();
   const sp = selectedPet();
-  app.innerHTML = '<header class="topbar"><div><h1>TierAkte</h1><div class="topbar-sub">' + (sp ? esc(speciesInfo(sp.species).emoji + " " + sp.name) : "Alle Tiere (" + activePets().length + ")") + ' · 100 % offline</div></div>'
-    + '<select id="petSel" class="petsel"><option value="0">Alle Tiere</option>' + activePets().map((p) => '<option value="' + p.id + '"' + (sp && sp.id === p.id ? " selected" : "") + ">" + esc(p.name) + "</option>").join("") + "</select></header>"
-    + '<main class="content" id="content"></main>'
-    + '<nav class="tabbar">' + TABS.map((t, i) => '<button class="tab' + (i === tab ? " active" : "") + '" data-tab="' + i + '"><span>' + t[0] + "</span>" + t[1] + "</button>").join("") + "</nav>";
-  document.getElementById("petSel").onchange = (e) => { state.settings.selectedPetId = Number(e.target.value); persist(); render(); };
+  app.innerHTML = '<header class="topbar"><div><h1>TierAkte</h1><div class="topbar-sub">' + (sp ? esc(speciesInfo(sp.species).emoji + " " + sp.name) : "Alle Tiere (" + activePets().length + ")") + "</div></div>"
+    + (tab === 0 ? "" : '<select id="petSel" aria-label="Tier wählen" class="petsel"><option value="0">Alle Tiere</option>' + activePets().map((p) => '<option value="' + p.id + '"' + (sp && sp.id === p.id ? " selected" : "") + ">" + esc(p.name) + "</option>").join("") + "</select>") + "</header>"
+    + '<main class="content scroll" id="content"></main>'
+    + '<nav class="tabbar" aria-label="Bereiche">' + TABS.map((t, i) => '<button class="tab' + (i === tab ? " active" : "") + '" data-tab="' + i + '"' + (i === tab ? ' aria-current="page"' : "") + ">" + icon(t[0]) + t[1] + "</button>").join("") + "</nav>";
+  const ps = document.getElementById("petSel"); if (ps) ps.onchange = (e) => { state.settings.selectedPetId = Number(e.target.value); persist(); render(); };
   document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { tab = Number(b.dataset.tab); haptic(); render(); });
   const c = document.getElementById("content");
   [renderCockpit, renderPets, renderWeight, renderCosts, renderKnowledge, renderVault][tab](c);
+  const at = tab + ":" + Object.values(sub).join();
+  if (at === view.at) c.scrollTop = view.top;
+  view.at = at;
+  revealActive(c);
 }
 
 function subTabs(key, labels) {
@@ -481,6 +471,31 @@ function applyOcrToRecords(result, petId) {
 }
 
 // ---------- Cockpit ----------
+const QUICK = [["ACTIVITY", "Gassi"], ["ACTIVITY", "Gespielt"], ["GROOMING", "Fellpflege"], ["GROOMING", "Zähne geputzt"], ["BEHAVIOR", "Training"]];
+function routineCard() {
+  const pets = scopedPets(), ids = new Set(pets.map((p) => p.id)), t = today();
+  const items = CareRoutineEngine.today({ pets, foodPlans: state.foodPlans, medications: state.medications, careLogs: state.careLogs }, t);
+  const streak = CareRoutineEngine.streak(state.careLogs, ids, t), days = CareRoutineEngine.lastDays(state.careLogs, ids, t), max = Math.max(1, ...days.map((x) => x.count));
+  const open = items.reduce((n, i) => n + Math.max(i.target - i.done, 0), 0), sum = days.reduce((n, x) => n + x.count, 0);
+  return '<section class="card"><div class="row"><div><h3 style="margin:0">Heute versorgen</h3><div class="small">' + (!items.length ? "Mit Futterplan oder Medikament entsteht hier die Tagesroutine." : open ? "Noch " + open + " offen" : "Alles erledigt. Gut gemacht!") + "</div></div>"
+    + (streak ? '<span class="streak">' + icon("flame") + (streak === 1 ? "1 Tag" : streak + " Tage") + "</span>" : "") + "</div>"
+    + (items.length ? '<div class="bar-track"><div class="bar-fill" style="width:' + Math.round(CareRoutineEngine.progress(items) * 100) + '%"></div></div>' : "")
+    + items.map((i) => { const ok = i.done >= i.target; return '<div class="routine' + (ok ? " done" : "") + '">' + icon(i.kind === "FEEDING" ? "food" : "pill") + "<div><b>" + esc(i.petName) + ": " + esc(i.title) + '</b><div class="small">' + esc(i.detail) + " · " + i.done + "/" + i.target + '</div></div><button class="tick" ' + (ok ? "disabled" : 'data-routine="' + i.kind + ":" + i.entityId + '"') + ' aria-label="' + esc(i.petName + ": " + i.title + (ok ? " erledigt" : " abhaken")) + '">' + icon("check") + "</button></div>"; }).join("")
+    + '<div class="days" role="img" aria-label="Einträge der letzten 14 Tage: ' + sum + '">' + days.map((x) => '<i class="' + (x.count ? "on" : "") + '" style="height:' + (x.count ? 25 + 75 * x.count / max : 12) + '%"></i>').join("") + '</div><div class="small" style="margin:4px 0 12px">Einträge der letzten 14 Tage</div>'
+    + '<div class="small">Schnell ins Tagebuch für ' + (pets.length === 1 ? esc(pets[0].name) : pets.length + " Tiere") + '</div><div class="chip-row" style="margin-top:6px;margin-bottom:0">' + QUICK.map(([k, l]) => '<button class="chip" data-quick="' + k + ":" + l + '">' + l + "</button>").join("") + "</div></section>";
+}
+function recordHits() {
+  if (recordQuery.trim().length < 2) return "";
+  const hits = CareRoutineEngine.search(recordQuery, state);
+  return '<div class="small">' + (hits.length ? hits.length + " Treffer" : "Nichts gefunden") + "</div>" + hits.map((x) => '<div class="list-item"><div><div class="small">' + esc(x.petName) + " · " + x.type + " · " + fdate(x.epochDay) + "</div><b>" + esc(x.title) + "</b>" + (x.detail ? '<div class="small">' + esc(x.detail) + "</div>" : "") + "</div></div>").join("");
+}
+function feedNow(plan) {
+  const t = today(), portion = Math.max(Math.trunc(plan.dailyGrams / Math.max(plan.mealsPerDay, 1)), 1);
+  plan.lastFedEpochDay = t; plan.stockGrams = Math.max(plan.stockGrams - portion, 0);
+  state.careLogs.push({ id: allocId(state), petId: plan.petId, category: "FEEDING", title: CareRoutineEngine.feedingTitle(plan), severity: 0, logEpochDay: t, notes: portion + " g · Restvorrat: " + grams(plan.stockGrams), photoPath: "" });
+  changed(plan.foodName + ": Mahlzeit (" + portion + " g) gebucht.", true);
+}
+
 function renderCockpit(c) {
   const score = healthScore();
   const al = alerts();
@@ -489,6 +504,7 @@ function renderCockpit(c) {
   let h = '<div class="chip-row"><button class="chip' + (!selectedPet() ? " active" : "") + '" data-selpet="0">Alle Tiere (' + pets.length + ")</button>"
     + pets.map((p) => '<button class="chip' + (selectedPet()?.id === p.id ? " active" : "") + '" data-selpet="' + p.id + '">' + speciesInfo(p.species).emoji + " " + esc(p.name) + "</button>").join("")
     + '<button class="chip" id="addPet">+ Tier</button></div>';
+  if (pets.length) h += routineCard();
   h += '<div class="card hero-card"><div class="row"><div><div class="muted">Gesundheits- &amp; Vorsorge-Score</div><div class="hero-val">' + score.totalScore + '<span style="font-size:16px">/100</span></div><b>' + esc(score.statusLabel) + "</b></div>"
     + '<div class="score-ring" style="--p:' + score.totalScore + '"><span>' + score.totalScore + "%</span></div></div>"
     + '<div class="kpi-grid-4"><div class="kpi-box"><div class="kpi-label">Impfung</div><div class="kpi-val">' + score.vaccinationScore + '</div></div><div class="kpi-box"><div class="kpi-label">Parasiten &amp; Medi</div><div class="kpi-val">' + score.parasiteAndMedScore + '</div></div>'
@@ -501,8 +517,9 @@ function renderCockpit(c) {
     return '<div class="list-item"><div><span class="badge ' + cls + '">' + esc(AlertUrgency[a.urgency].label) + "</span> <b>" + esc(a.petName) + "</b> · " + esc(a.title) + '<div class="small">' + esc(a.subtitle) + "</div></div>"
       + '<button class="btn btn-sm" data-alert="' + esc(a.actionType) + ":" + a.targetEntityId + '">' + btn + "</button></div>";
   }).join("")) + "</div>";
-  h += '<div class="card"><h3>Offline-OCR &amp; Belege</h3><div class="row-wrap"><button class="btn btn-primary" id="camOcr">📷 Kamera OCR</button><button class="btn" id="galOcr">🖼️ Galerie OCR</button></div>'
-    + (ocrBusy ? '<p class="muted">Texterkennung läuft …</p>' : "") + (ocrResult ? '<button class="btn btn-sm" id="showOcr" style="margin-top:8px">Offline-OCR Ergebnis anzeigen</button>' : "") + "</div>";
+  if (pets.length) h += '<div class="card"><h3>Ganze Akte durchsuchen</h3><input id="recQ" type="search" placeholder="z. B. Tollwut Luna" aria-label="Akte durchsuchen" value="' + esc(recordQuery) + '" /><div id="recHits">' + recordHits() + "</div></div>";
+  h += '<div class="card"><h3>Beleg oder Impfpass scannen</h3><div class="row-wrap"><button class="btn btn-primary" id="camOcr">' + icon("camera") + 'Kamera</button><button class="btn" id="galOcr">' + icon("image") + 'Fotos</button></div>'
+    + (ocrBusy ? '<p class="muted">Texterkennung läuft …</p>' : "") + (ocrResult ? '<button class="btn btn-sm" id="showOcr" style="margin-top:8px">Erkannten Text ansehen</button>' : "") + "</div>";
   const card = selectedPet() || pets[0];
   h += '<div class="card"><h3>Notfall- &amp; Entlaufen-Steckbrief</h3>' + (card ? '<p class="small">Chip, TASSO &amp; Tierarzt für ' + esc(card.name) + '</p><div class="row-wrap"><button class="btn" id="emergCard">Notfall-Steckbrief</button><button class="btn" id="sitterPlan">Sitter-Plan teilen</button></div>' : empty("Noch kein Tier angelegt.")) + "</div>";
   h += '<div class="card"><h3>Gift- &amp; Erste-Hilfe</h3><p class="small">45 Gifte &amp; 18 Guides</p><button class="btn" id="goKnow">Wissen öffnen</button></div>';
@@ -510,12 +527,22 @@ function renderCockpit(c) {
   c.innerHTML = h;
   c.querySelectorAll("[data-selpet]").forEach((b) => b.onclick = () => { state.settings.selectedPetId = Number(b.dataset.selpet); persist(); render(); });
   c.querySelector("#addPet").onclick = openTemplateDialog;
+  const rq = c.querySelector("#recQ"); if (rq) rq.oninput = () => { recordQuery = rq.value; c.querySelector("#recHits").innerHTML = recordHits(); };
+  c.querySelectorAll("[data-routine]").forEach((b) => b.onclick = () => {
+    const [kind, id] = b.dataset.routine.split(":");
+    if (kind === "FEEDING") feedNow(state.foodPlans.find((f) => f.id === Number(id))); else markMedicationGiven(state.medications.find((m) => m.id === Number(id)));
+  });
+  c.querySelectorAll("[data-quick]").forEach((b) => b.onclick = () => {
+    const [cat, title] = b.dataset.quick.split(":");
+    scopedPets().forEach((p) => state.careLogs.push({ id: allocId(state), petId: p.id, category: cat, title, severity: 0, logEpochDay: today(), notes: "", photoPath: "" }));
+    changed(title + " eingetragen.", true);
+  });
   c.querySelectorAll("[data-alert]").forEach((b) => b.onclick = () => {
     const [type, idStr] = b.dataset.alert.split(":");
     const id = Number(idStr);
     const t = today();
-    if (type === "VACCINATION") { const v = state.vaccinations.find((x) => x.id === id); if (v) { v.administeredEpochDay = t; v.nextDueEpochDay = plusMonths(t, Math.max(v.intervalMonths, 1)); changed("Impfung '" + v.vaccineName + "' auf heute aktualisiert."); } }
-    else if (type === "PARASITE") { const p = state.parasites.find((x) => x.id === id); if (p) { p.administeredEpochDay = t; p.nextDueEpochDay = t + Math.max(p.intervalDays, 7); changed("Prophylaxe '" + p.productName + "' für heute abgehakt."); } }
+    if (type === "VACCINATION") { const v = state.vaccinations.find((x) => x.id === id); if (v) { v.administeredEpochDay = t; v.nextDueEpochDay = plusMonths(t, Math.max(v.intervalMonths, 1)); changed("Impfung '" + v.vaccineName + "' auf heute aktualisiert.", true); } }
+    else if (type === "PARASITE") { const p = state.parasites.find((x) => x.id === id); if (p) { p.administeredEpochDay = t; p.nextDueEpochDay = t + Math.max(p.intervalDays, 7); changed("Prophylaxe '" + p.productName + "' für heute abgehakt.", true); } }
     else if (type === "MEDICATION") { const m = state.medications.find((x) => x.id === id); if (m) markMedicationGiven(m); }
     else if (type === "FOOD") { tab = 2; sub.weight = 1; render(); }
     else if (type === "VISIT") { tab = 2; sub.weight = 3; render(); }
@@ -549,7 +576,7 @@ function markMedicationGiven(m) {
   m.lastGivenEpochDay = t;
   m.totalDosesGiven = (m.totalDosesGiven || 0) + 1;
   state.careLogs.push({ id: allocId(state), petId: m.petId, category: "MEDICATION", title: "Medikament gegeben: " + m.name, severity: 0, logEpochDay: t, notes: m.dosage + " (" + m.frequency + ")", photoPath: "" });
-  changed(m.name + " für heute abgehakt.");
+  changed(m.name + " für heute abgehakt.", true);
 }
 
 // ---------- Tiere (Profile, Impfpass, Parasiten, Medikamente, Zahn & Pflege) ----------
@@ -601,7 +628,7 @@ function petsVaccinations() {
   let h = '<div class="row-wrap" style="margin-bottom:10px"><button class="btn btn-primary" id="newVax">+ Impfung eintragen</button></div>';
   h += '<div class="card"><h3>Impfpass</h3>' + (list.length ? list.map((v) => '<div class="list-item"><div><b>' + esc(v.vaccineName) + "</b> " + dueBadge(v.nextDueEpochDay) + '<div class="small">' + esc(petName(v.petId)) + " · Geimpft: " + fdate(v.administeredEpochDay) + " · Nächste: " + fdate(v.nextDueEpochDay)
     + (v.batchNumber ? " · Ch.: " + esc(v.batchNumber) : "") + (v.productName ? " · " + esc(v.productName) : "") + (v.notes ? "<br>" + esc(v.notes) : "") + "</div></div>"
-    + '<div class="row-wrap"><button class="btn btn-sm" data-renewvax="' + v.id + '">Heute ✓</button><button class="btn btn-sm" data-editvax="' + v.id + '">✎</button><button class="btn btn-sm btn-danger" data-delvax="' + v.id + '">🗑</button></div></div>').join("") : empty("Noch keine Impfungen eingetragen.")) + "</div>";
+    + '<div class="row-wrap"><button class="btn btn-sm" data-renewvax="' + v.id + '">Heute ✓</button><button class="btn btn-sm" data-editvax="' + v.id + '" aria-label="Bearbeiten">' + icon("edit") + '</button><button class="btn btn-sm btn-danger" data-delvax="' + v.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>').join("") : empty("Noch keine Impfungen eingetragen.")) + "</div>";
   return h;
 }
 
@@ -642,7 +669,7 @@ function petsParasites() {
   const list = live(state.parasites).filter(inScope).sort((a, b) => a.nextDueEpochDay - b.nextDueEpochDay);
   let h = '<div class="row-wrap" style="margin-bottom:10px"><button class="btn btn-primary" id="newPar">+ Parasitenprophylaxe erfassen</button></div>';
   h += '<div class="card"><h3>Parasitenprophylaxe</h3>' + (list.length ? list.map((p) => '<div class="list-item"><div><b>' + esc(ParasiteType[p.parasiteType] || p.parasiteType) + "</b> " + dueBadge(p.nextDueEpochDay) + '<div class="small">' + esc(petName(p.petId)) + " · " + esc(p.productName) + " (" + esc(p.applicationForm) + ") · alle " + p.intervalDays + " Tage<br>Zuletzt: " + fdate(p.administeredEpochDay) + " · Nächste: " + fdate(p.nextDueEpochDay) + "</div></div>"
-    + '<div class="row-wrap"><button class="btn btn-sm" data-renewpar="' + p.id + '">Heute ✓</button><button class="btn btn-sm" data-editpar="' + p.id + '">✎</button><button class="btn btn-sm btn-danger" data-delpar="' + p.id + '">🗑</button></div></div>').join("") : empty("Noch keine Parasitenprophylaxe erfasst.")) + "</div>";
+    + '<div class="row-wrap"><button class="btn btn-sm" data-renewpar="' + p.id + '">Heute ✓</button><button class="btn btn-sm" data-editpar="' + p.id + '" aria-label="Bearbeiten">' + icon("edit") + '</button><button class="btn btn-sm btn-danger" data-delpar="' + p.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>').join("") : empty("Noch keine Parasitenprophylaxe erfasst.")) + "</div>";
   return h;
 }
 
@@ -684,7 +711,7 @@ function petsMedications() {
   let h = '<div class="row-wrap" style="margin-bottom:10px"><button class="btn btn-primary" id="newMed">+ Medikament hinzufügen</button></div>';
   h += '<div class="card"><h3>Medikamente</h3>' + (list.length ? list.map((m) => '<div class="list-item"><div><b>' + esc(m.name) + "</b> " + (m.isActive ? (m.lastGivenEpochDay >= today() ? '<span class="badge badge-good">heute gegeben</span>' : '<span class="badge badge-warn">heute offen</span>') : '<span class="badge badge-info">beendet</span>')
     + '<div class="small">' + esc(petName(m.petId)) + " · " + esc(m.dosage) + " · " + esc(m.frequency) + " · Gaben gesamt: " + (m.totalDosesGiven || 0) + (m.activeIngredient ? "<br>Wirkstoff: " + esc(m.activeIngredient) : "") + "<br>Beginn: " + fdate(m.startEpochDay) + (m.endEpochDay > 0 ? " · Ende: " + fdate(m.endEpochDay) : "") + (m.notes ? "<br>" + esc(m.notes) : "") + "</div></div>"
-    + '<div class="row-wrap">' + (m.isActive ? '<button class="btn btn-sm" data-givemed="' + m.id + '">Geben</button>' : "") + '<button class="btn btn-sm" data-editmed="' + m.id + '">✎</button><button class="btn btn-sm btn-danger" data-delmed="' + m.id + '">🗑</button></div></div>').join("") : empty("Keine aktiven Medikamente eingetragen.")) + "</div>";
+    + '<div class="row-wrap">' + (m.isActive ? '<button class="btn btn-sm" data-givemed="' + m.id + '">Geben</button>' : "") + '<button class="btn btn-sm" data-editmed="' + m.id + '" aria-label="Bearbeiten">' + icon("edit") + '</button><button class="btn btn-sm btn-danger" data-delmed="' + m.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>').join("") : empty("Keine aktiven Medikamente eingetragen.")) + "</div>";
   return h;
 }
 
@@ -720,20 +747,20 @@ function bindPets(c) {
   if (q("newPet")) q("newPet").onclick = () => openPetEditor(null);
   if (q("firstPet")) q("firstPet").onclick = openTemplateDialog;
   on("[data-editpet]", (b) => openPetEditor(state.pets.find((p) => p.id === Number(b.dataset.editpet))));
-  on("[data-delpet]", (b) => { const p = state.pets.find((x) => x.id === Number(b.dataset.delpet)); if (p) { p.isDeleted = true; if (state.settings.selectedPetId === p.id) state.settings.selectedPetId = 0; changed("Tierprofil in den Papierkorb verschoben."); } });
+  on("[data-delpet]", (b) => { const p = state.pets.find((x) => x.id === Number(b.dataset.delpet)); if (p) { p.isDeleted = true; if (state.settings.selectedPetId === p.id) state.settings.selectedPetId = 0; changed("Tierprofil in den Papierkorb verschoben.", true); } });
   on("[data-card]", (b) => { const p = state.pets.find((x) => x.id === Number(b.dataset.card)); showTextDialog("Notfall- & Entlaufen-Steckbrief", PetAnalyticsEngine.buildEmergencyCardText(p, state.settings.ownerName, state.settings.ownerPhone, state.settings.ownerAddress, primaryVet(), state.medications.filter((m) => m.petId === p.id && m.isActive && !m.isDeleted))); });
   if (q("newVax")) q("newVax").onclick = () => openVaxEditor(null);
   on("[data-editvax]", (b) => openVaxEditor(state.vaccinations.find((x) => x.id === Number(b.dataset.editvax))));
-  on("[data-renewvax]", (b) => { const v = state.vaccinations.find((x) => x.id === Number(b.dataset.renewvax)); const t = today(); v.administeredEpochDay = t; v.nextDueEpochDay = plusMonths(t, Math.max(v.intervalMonths, 1)); changed("Impfung '" + v.vaccineName + "' auf heute aktualisiert."); });
-  on("[data-delvax]", (b) => { state.vaccinations.find((x) => x.id === Number(b.dataset.delvax)).isDeleted = true; changed("Impfung in den Papierkorb verschoben."); });
+  on("[data-renewvax]", (b) => { const v = state.vaccinations.find((x) => x.id === Number(b.dataset.renewvax)); const t = today(); v.administeredEpochDay = t; v.nextDueEpochDay = plusMonths(t, Math.max(v.intervalMonths, 1)); changed("Impfung '" + v.vaccineName + "' auf heute aktualisiert.", true); });
+  on("[data-delvax]", (b) => { state.vaccinations.find((x) => x.id === Number(b.dataset.delvax)).isDeleted = true; changed("Impfung in den Papierkorb verschoben.", true); });
   if (q("newPar")) q("newPar").onclick = () => openParEditor(null);
   on("[data-editpar]", (b) => openParEditor(state.parasites.find((x) => x.id === Number(b.dataset.editpar))));
-  on("[data-renewpar]", (b) => { const p = state.parasites.find((x) => x.id === Number(b.dataset.renewpar)); const t = today(); p.administeredEpochDay = t; p.nextDueEpochDay = t + Math.max(p.intervalDays, 7); changed("Prophylaxe '" + p.productName + "' für heute abgehakt."); });
-  on("[data-delpar]", (b) => { state.parasites.find((x) => x.id === Number(b.dataset.delpar)).isDeleted = true; changed("Prophylaxe in den Papierkorb verschoben."); });
+  on("[data-renewpar]", (b) => { const p = state.parasites.find((x) => x.id === Number(b.dataset.renewpar)); const t = today(); p.administeredEpochDay = t; p.nextDueEpochDay = t + Math.max(p.intervalDays, 7); changed("Prophylaxe '" + p.productName + "' für heute abgehakt.", true); });
+  on("[data-delpar]", (b) => { state.parasites.find((x) => x.id === Number(b.dataset.delpar)).isDeleted = true; changed("Prophylaxe in den Papierkorb verschoben.", true); });
   if (q("newMed")) q("newMed").onclick = () => openMedEditor(null);
   on("[data-editmed]", (b) => openMedEditor(state.medications.find((x) => x.id === Number(b.dataset.editmed))));
   on("[data-givemed]", (b) => markMedicationGiven(state.medications.find((x) => x.id === Number(b.dataset.givemed))));
-  on("[data-delmed]", (b) => { state.medications.find((x) => x.id === Number(b.dataset.delmed)).isDeleted = true; changed("Medikament in den Papierkorb verschoben."); });
+  on("[data-delmed]", (b) => { state.medications.find((x) => x.id === Number(b.dataset.delmed)).isDeleted = true; changed("Medikament in den Papierkorb verschoben.", true); });
   on("[data-dental]", (b) => { dentalStage = Number(b.dataset.dental); render(); });
 }
 
@@ -779,7 +806,7 @@ function weightTab() {
       h += '<p class="small">' + esc(bcsInfo.label) + ": " + esc(bcsInfo.ribsAndWaist) + "</p>";
       if (trend.warningText) h += '<p class="small warn">' + esc(trend.warningText) + "</p>";
     } else h += empty("Noch keine Gewichtsmessung.");
-    h += entries.slice().reverse().map((w) => '<div class="list-item"><div>' + fdate(w.measuredEpochDay) + " · <b>" + grams(w.weightGrams) + "</b> · BCS " + w.bodyConditionScore + "/9" + (w.notes ? '<div class="small">' + esc(w.notes) + "</div>" : "") + '</div><button class="btn btn-sm btn-danger" data-delweight="' + w.id + '">🗑</button></div>').join("");
+    h += entries.slice().reverse().map((w) => '<div class="list-item"><div>' + fdate(w.measuredEpochDay) + " · <b>" + grams(w.weightGrams) + "</b> · BCS " + w.bodyConditionScore + "/9" + (w.notes ? '<div class="small">' + esc(w.notes) + "</div>" : "") + '</div><button class="btn btn-sm btn-danger" data-delweight="' + w.id + '" aria-label="Löschen">' + icon("trash") + '</button></div>').join("");
     h += "</div>";
   });
   h += '<div class="card"><h3>BCS-Leitfaden (1–9)</h3>' + bcsLevels.map((b) => '<details class="lib"><summary><b>' + b.score + " — " + esc(b.label) + '</b></summary><p class="small">' + esc(b.ribsAndWaist) + "<br>" + esc(b.actionHint) + "</p></details>").join("") + "</div>";
@@ -811,7 +838,7 @@ function foodTab() {
     const days = f.dailyGrams > 0 ? Math.trunc(f.stockGrams / f.dailyGrams) : 0;
     return '<div class="list-item"><div><b>' + esc(f.foodName) + "</b> " + (f.isActive ? "" : '<span class="badge badge-info">inaktiv</span>') + (days <= 5 && f.isActive ? ' <span class="badge badge-warn">Vorrat ~' + days + " T.</span>" : "")
       + '<div class="small">' + esc(petName(f.petId)) + " · " + esc(f.foodType) + (f.brand ? " · " + esc(f.brand) : "") + " · " + f.dailyGrams + " g/Tag auf " + f.mealsPerDay + " Mahlzeiten · " + f.kcalPer100g + " kcal/100g<br>Vorrat: " + grams(f.stockGrams) + " (~" + days + " Tage)" + (f.lastFedEpochDay > 0 ? " · zuletzt gefüttert: " + fdate(f.lastFedEpochDay) : "") + (f.intolerances ? '<br><span class="warn">Unverträglichkeiten: ' + esc(f.intolerances) + "</span>" : "") + "</div></div>"
-      + '<div class="row-wrap"><button class="btn btn-sm" data-feed="' + f.id + '">Gefüttert</button><button class="btn btn-sm" data-editfood="' + f.id + '">✎</button><button class="btn btn-sm btn-danger" data-delfood="' + f.id + '">🗑</button></div></div>';
+      + '<div class="row-wrap"><button class="btn btn-sm" data-feed="' + f.id + '">Gefüttert</button><button class="btn btn-sm" data-editfood="' + f.id + '" aria-label="Bearbeiten">' + icon("edit") + '</button><button class="btn btn-sm btn-danger" data-delfood="' + f.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>';
   }).join("") : empty("Noch kein Futterplan hinterlegt.")) + "</div>";
   return h;
 }
@@ -842,7 +869,7 @@ function diaryTab() {
   h += '<input id="diaryQ" placeholder="Tagebuch durchsuchen..." value="' + esc(diaryQuery) + '" />';
   h += '<div class="card"><h3>Tagebuch</h3>' + (logs.length ? logs.map((l) => '<div class="list-item"><div><b>' + esc(l.title) + '</b> <span class="badge badge-info">' + esc(CareLogCategory[l.category] || l.category) + "</span>"
     + '<div class="small">' + esc(petName(l.petId)) + " · " + fdate(l.logEpochDay) + (l.severity ? " · Schweregrad " + l.severity + "/3" : "") + (l.notes ? "<br>" + esc(l.notes) : "") + "</div></div>"
-    + '<button class="btn btn-sm btn-danger" data-dellog="' + l.id + '">🗑</button></div>').join("") : empty("Noch keine Tagebucheinträge.")) + "</div>";
+    + '<button class="btn btn-sm btn-danger" data-dellog="' + l.id + '" aria-label="Löschen">' + icon("trash") + '</button></div>').join("") : empty("Noch keine Tagebucheinträge.")) + "</div>";
   return h;
 }
 
@@ -868,7 +895,7 @@ function visitsTab() {
   h += '<div class="card"><h3>Tierarztbesuche</h3>' + (visits.length ? visits.map((v) => '<div class="list-item"><div><b>' + esc(v.reason) + "</b> " + (v.followUpEpochDay > 0 ? dueBadge(v.followUpEpochDay) : "")
     + '<div class="small">' + esc(petName(v.petId)) + " · " + fdate(v.visitEpochDay) + (v.vetName ? " · " + esc(v.vetName) : "") + (v.diagnosis ? "<br>Befund: " + esc(v.diagnosis) : "") + (v.treatment ? "<br>Behandlung: " + esc(v.treatment) : "")
     + "<br>Kosten: " + euro(v.costCents) + " · " + esc(GotRate[v.gotRate]?.label || v.gotRate) + (v.followUpEpochDay > 0 ? "<br>Nachkontrolle: " + fdate(v.followUpEpochDay) : "") + (v.notes ? "<br>" + esc(v.notes) : "") + "</div></div>"
-    + '<button class="btn btn-sm btn-danger" data-delvisit="' + v.id + '">🗑</button></div>').join("") : empty("Noch keine Tierarztbesuche dokumentiert.")) + "</div>";
+    + '<button class="btn btn-sm btn-danger" data-delvisit="' + v.id + '" aria-label="Löschen">' + icon("trash") + '</button></div>').join("") : empty("Noch keine Tierarztbesuche dokumentiert.")) + "</div>";
   return h;
 }
 
@@ -919,25 +946,17 @@ function bindWeight(c) {
   const on = (sel, fn) => c.querySelectorAll(sel).forEach((b) => b.onclick = () => fn(b));
   const q = (id) => c.querySelector("#" + id);
   if (q("newWeight")) q("newWeight").onclick = openWeightEditor;
-  on("[data-delweight]", (b) => { state.weights = state.weights.filter((w) => w.id !== Number(b.dataset.delweight)); changed("Gewichtsmessung gelöscht."); });
+  on("[data-delweight]", (b) => { state.weights = state.weights.filter((w) => w.id !== Number(b.dataset.delweight)); changed("Gewichtsmessung gelöscht.", true); });
   if (q("newFood")) q("newFood").onclick = () => openFoodEditor(null);
   on("[data-editfood]", (b) => openFoodEditor(state.foodPlans.find((f) => f.id === Number(b.dataset.editfood))));
-  on("[data-delfood]", (b) => { state.foodPlans = state.foodPlans.filter((f) => f.id !== Number(b.dataset.delfood)); changed("Futterplan gelöscht."); });
-  on("[data-feed]", (b) => {
-    const plan = state.foodPlans.find((f) => f.id === Number(b.dataset.feed));
-    const t = today();
-    const portion = Math.max(Math.trunc(plan.dailyGrams / Math.max(plan.mealsPerDay, 1)), 1);
-    const newStock = Math.max(plan.stockGrams - portion, 0);
-    plan.lastFedEpochDay = t; plan.stockGrams = newStock;
-    state.careLogs.push({ id: allocId(state), petId: plan.petId, category: "FEEDING", title: "Gefüttert: " + plan.foodName, severity: 0, logEpochDay: t, notes: portion + " g · Restvorrat: " + grams(newStock), photoPath: "" });
-    changed("Mahlzeit (" + portion + " g) gebucht.");
-  });
+  on("[data-delfood]", (b) => { state.foodPlans = state.foodPlans.filter((f) => f.id !== Number(b.dataset.delfood)); changed("Futterplan gelöscht.", true); });
+  on("[data-feed]", (b) => feedNow(state.foodPlans.find((f) => f.id === Number(b.dataset.feed))));
   if (q("newLog")) q("newLog").onclick = openLogEditor;
-  on("[data-dellog]", (b) => { state.careLogs = state.careLogs.filter((l) => l.id !== Number(b.dataset.dellog)); changed("Tagebucheintrag gelöscht."); });
+  on("[data-dellog]", (b) => { state.careLogs = state.careLogs.filter((l) => l.id !== Number(b.dataset.dellog)); changed("Tagebucheintrag gelöscht.", true); });
   if (q("diaryQ")) q("diaryQ").oninput = (e) => { diaryQuery = e.target.value; const pos = e.target.selectionStart; render(); const n = document.getElementById("diaryQ"); if (n) { n.focus(); n.setSelectionRange(pos, pos); } };
   if (q("newVisit")) q("newVisit").onclick = openVisitEditor;
-  on("[data-delvisit]", (b) => { state.vetVisits.find((v) => v.id === Number(b.dataset.delvisit)).isDeleted = true; changed("Tierarztbesuch gelöscht."); });
-  ["dmP", "dmF", "dmFi", "dmA", "dmM", "barfKg", "barfPct"].forEach((id) => { const el = q(id); if (el) el.onchange = () => { calcState[id] = el.value; render(); }; });
+  on("[data-delvisit]", (b) => { state.vetVisits.find((v) => v.id === Number(b.dataset.delvisit)).isDeleted = true; changed("Tierarztbesuch gelöscht.", true); });
+  ["dmP", "dmF", "dmFi", "dmA", "dmM", "barfKg", "barfPct"].forEach((id) => { const el = q(id); if (el) el.onchange = () => { calcState[id] = el.value.trim() || undefined; render(); }; });
   on("[data-barf]", (b) => { calcState.barfCat = b.dataset.barf === "cat"; render(); });
 }
 
@@ -968,7 +987,7 @@ function costsTab() {
   const list = expenses.slice().sort((x, y) => (y.expenseEpochDay - x.expenseEpochDay) || (y.id - x.id));
   h += '<div class="card"><h3>Ausgaben (' + list.length + ")</h3>" + (list.length ? list.map((e) => '<div class="list-item"><div><b>' + esc(e.title) + "</b> · " + euro(e.amountCents) + '<div class="small">' + esc(petName(e.petId)) + " · " + fdate(e.expenseEpochDay) + " · " + esc(ExpenseCategory[e.category] || e.category)
     + (e.reimbursedCents > 0 ? "<br>Erstattet: " + euro(e.reimbursedCents) : "") + (e.gotRate && e.gotRate !== "NONE" ? " · " + esc(GotRate[e.gotRate]?.label || "") : "") + (e.notes ? "<br>" + esc(e.notes) : "") + "</div></div>"
-    + '<div class="row-wrap"><button class="btn btn-sm" data-editexp="' + e.id + '">✎</button><button class="btn btn-sm btn-danger" data-delexp="' + e.id + '">🗑</button></div></div>').join("") : empty("Noch keine Ausgaben erfasst.")) + "</div>";
+    + '<div class="row-wrap"><button class="btn btn-sm" data-editexp="' + e.id + '" aria-label="Bearbeiten">' + icon("edit") + '</button><button class="btn btn-sm btn-danger" data-delexp="' + e.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>').join("") : empty("Noch keine Ausgaben erfasst.")) + "</div>";
   return h;
 }
 
@@ -1049,10 +1068,10 @@ function bindCosts(c) {
   const q = (id) => c.querySelector("#" + id);
   if (q("newExp")) q("newExp").onclick = () => openExpenseEditor(null);
   on("[data-editexp]", (b) => openExpenseEditor(state.expenses.find((e) => e.id === Number(b.dataset.editexp))));
-  on("[data-delexp]", (b) => { state.expenses.find((e) => e.id === Number(b.dataset.delexp)).isDeleted = true; changed("Ausgabe in den Papierkorb verschoben."); });
+  on("[data-delexp]", (b) => { state.expenses.find((e) => e.id === Number(b.dataset.delexp)).isDeleted = true; changed("Ausgabe in den Papierkorb verschoben.", true); });
   if (q("csvExp")) q("csvExp").onclick = exportCsv;
   ["fKg", "fSp", "fProf", "fKcal", "fMeals", "fStock", "hAge", "hSp", "hSize", "cKg", "cG", "cType", "gBase", "gFactor", "tGrams", "dKg", "dMgKg", "dStrength", "iPrem", "iDed", "iPct", "iSave", "iYears"].forEach((id) => {
-    const el = q(id); if (el) el.onchange = () => { calcState[id] = el.value; render(); };
+    const el = q(id); if (el) el.onchange = () => { calcState[id] = el.value.trim() || undefined; render(); };
   });
   if (q("gEmerg")) q("gEmerg").onchange = (e) => { calcState.gEmerg = e.target.checked; render(); };
   on("[data-month]", (b) => { seasonMonth = Number(b.dataset.month); render(); });
@@ -1119,7 +1138,7 @@ function vetsTab() {
   let h = '<div class="row-wrap" style="margin-bottom:10px"><button class="btn btn-primary" id="newVet">+ Tierarzt / Klinik / Sitter hinzufügen</button></div>';
   const list = state.vetContacts.slice().sort((a, b) => (Number(b.isPrimary) - Number(a.isPrimary)) || a.name.localeCompare(b.name, "de"));
   h += '<div class="card"><h3>Tierärzte &amp; Sitter</h3>' + (list.length ? list.map((v) => '<div class="list-item"><div><b>' + esc(v.name) + (v.isPrimary ? " ⭐" : "") + '</b><div class="small">' + esc(v.roleType) + " · Tel.: " + esc(v.phone || "—") + (v.emergencyPhone ? "<br>Notdienst: " + esc(v.emergencyPhone) : "") + (v.address ? "<br>" + esc(v.address) : "") + (v.openingHours ? "<br>" + esc(v.openingHours) : "") + (v.notes ? "<br>" + esc(v.notes) : "") + "</div></div>"
-    + '<div class="row-wrap">' + (v.phone ? '<a class="btn btn-sm" href="tel:' + esc(v.phone.replace(/[^\d+]/g, "")) + '">📞</a>' : "") + '<button class="btn btn-sm" data-editvet="' + v.id + '">✎</button><button class="btn btn-sm btn-danger" data-delvet="' + v.id + '">🗑</button></div></div>').join("") : empty("Noch keine Kontakte gespeichert.")) + "</div>";
+    + '<div class="row-wrap">' + (v.phone ? '<a class="btn btn-sm" href="tel:' + esc(v.phone.replace(/[^\d+]/g, "")) + '">📞</a>' : "") + '<button class="btn btn-sm" data-editvet="' + v.id + '" aria-label="Bearbeiten">' + icon("edit") + '</button><button class="btn btn-sm btn-danger" data-delvet="' + v.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>').join("") : empty("Noch keine Kontakte gespeichert.")) + "</div>";
   const card = selectedPet() || activePets()[0];
   if (card) h += '<div class="card"><h3>Sitter-Plan</h3><button class="btn" id="sitter2">Sitter-Plan teilen</button></div>';
   return h;
@@ -1217,7 +1236,7 @@ function bindKnowledge(c) {
   });
   if (q("newVet")) q("newVet").onclick = () => openVetEditor(null);
   on("[data-editvet]", (b) => openVetEditor(state.vetContacts.find((v) => v.id === Number(b.dataset.editvet))));
-  on("[data-delvet]", (b) => { state.vetContacts = state.vetContacts.filter((v) => v.id !== Number(b.dataset.delvet)); changed("Kontakt gelöscht."); });
+  on("[data-delvet]", (b) => { state.vetContacts = state.vetContacts.filter((v) => v.id !== Number(b.dataset.delvet)); changed("Kontakt gelöscht.", true); });
   if (q("sitter2")) q("sitter2").onclick = () => { const p = selectedPet() || activePets()[0]; showTextDialog("Urlaubs- & Sitter-Übergabeplan (" + p.name + ")", PetAnalyticsEngine.buildSitterHandoverText(p, state.foodPlans, state.medications, primaryVet(), state.settings.ownerName, state.settings.ownerPhone)); };
   if (q("trSp")) q("trSp").onchange = (e) => { triage.species = e.target.value; render(); };
   if (q("trH")) q("trH").onchange = (e) => { triage.hours = Number(e.target.value); render(); };
@@ -1259,7 +1278,7 @@ function bindKnowledge(c) {
 
 // ---------- Tresor & Einstellungen ----------
 function renderVault(c) {
-  let h = subTabs("vault", ["Beleg-Tresor (" + live(state.documents).length + ")", "Export &amp; Backup", "Papierkorb (" + trashCount() + ")", "Design &amp; Sperre"]);
+  let h = subTabs("vault", ["Beleg-Tresor (" + live(state.documents).length + ")", "Export &amp; Backup", "Papierkorb (" + trashCount() + ")", "Einstellungen"]);
   h += [vaultDocs, vaultExport, vaultTrash, vaultDesign][sub.vault]();
   c.innerHTML = h;
   bindSubTabs(c);
@@ -1268,10 +1287,10 @@ function renderVault(c) {
 
 function vaultDocs() {
   const docs = live(state.documents).sort((a, b) => (b.documentEpochDay - a.documentEpochDay) || (b.id - a.id));
-  let h = '<div class="row-wrap" style="margin-bottom:10px"><button class="btn btn-primary" id="camOcr2">📷 Kamera OCR</button><button class="btn" id="galOcr2">🖼️ Galerie OCR</button></div>';
+  let h = '<div class="row-wrap" style="margin-bottom:10px"><button class="btn btn-primary" id="camOcr2">' + icon("camera") + 'Kamera</button><button class="btn" id="galOcr2">' + icon("image") + 'Fotos</button></div>';
   h += '<div class="card"><h3>Beleg-Tresor (' + docs.length + ")</h3>" + (docs.length ? docs.map((d) => '<div class="list-item">' + (d.filePath && d.filePath.startsWith("data:") ? '<img src="' + d.filePath + '" class="thumb" alt="" data-docimg="' + d.id + '" />' : "")
     + '<div style="flex:1"><b>' + esc(d.title) + '</b> <span class="badge badge-info">' + esc(DocumentCategory[d.category] || d.category) + '</span><div class="small">' + esc(state.pets.find((p) => p.id === d.petId)?.name || "—") + " · " + fdate(d.documentEpochDay) + (d.ocrSummary ? "<br>" + esc(d.ocrSummary) : "") + "</div></div>"
-    + '<div class="row-wrap"><button class="btn btn-sm" data-docview="' + d.id + '">Text</button><button class="btn btn-sm btn-danger" data-deldoc="' + d.id + '">🗑</button></div></div>').join("") : empty("Noch keine Dokumente gescannt. Tippe oben auf Kamera oder Galerie OCR.")) + "</div>";
+    + '<div class="row-wrap"><button class="btn btn-sm" data-docview="' + d.id + '">Text</button><button class="btn btn-sm btn-danger" data-deldoc="' + d.id + '" aria-label="Löschen">' + icon("trash") + '</button></div></div>').join("") : empty("Noch keine Dokumente gescannt. Tippe oben auf Kamera oder Fotos.")) + "</div>";
   return h;
 }
 
@@ -1279,7 +1298,8 @@ function vaultExport() {
   const s = state.settings;
   return '<div class="card"><h3>Halterdaten (Notfallkarte &amp; PDF)</h3>' + field("oName", "Name", s.ownerName) + field("oPhone", "Telefonnummer", s.ownerPhone, "tel") + field("oAddr", "Adresse", s.ownerAddress) + '<button class="btn btn-primary" id="oSave">Halterdaten speichern</button></div>'
     + '<div class="card"><h3>Export</h3><div class="row-wrap"><button class="btn" id="pdfExp">PDF-Akte</button><button class="btn" id="csvExp2">Excel-CSV</button></div></div>'
-    + '<div class="card"><h3>AES-256-GCM Backup (.tabak)</h3><p class="small">Formatkompatibel mit TierAkte Android v1.0 (Magic „TABK“, PBKDF2 100.000 Iterationen).</p>'
+    + '<div class="card"><h3>Offener Datenexport (JSON)</h3><p class="small">Unverschlüsselt. Einlesen ersetzt alle vorhandenen Daten.</p><div class="row-wrap"><button class="btn" id="jsExport">Exportieren</button><button class="btn" id="jsImport">Einlesen</button></div><input type="file" id="jsFile" accept=".json,application/json" hidden /></div>'
+    + '<div class="card"><h3>Verschlüsselte Sicherung</h3><p class="small">Mit Passwort geschützt (AES-256). Lässt sich auch in TierAkte für Android laden.</p>'
     + field("bkPw", "Backup-Passwort (mind. 6 Zeichen)", "", "password") + '<div class="row-wrap"><button class="btn btn-primary" id="bkExport">Backup erstellen</button><button class="btn" id="bkImport">Backup laden</button></div><input type="file" id="bkFile" accept=".tabak,application/octet-stream,*/*" hidden /></div>';
 }
 
@@ -1298,9 +1318,9 @@ function vaultDesign() {
   const s = state.settings;
   let h = '<div class="card"><h3>Farbwelten</h3><div class="row-wrap">' + PALETTES.map((p) => '<button class="chip' + (s.palette === p.id ? " active" : "") + '" data-pal="' + p.id + '" style="border-left:6px solid ' + p.accent + '">' + esc(p.name) + "</button>").join("") + "</div>"
     + '<p class="small">' + esc((PALETTES.find((p) => p.id === s.palette) || PALETTES[0]).tagline) + "</p>"
-    + check("sDark", "Dunkles Design", s.darkMode !== false) + check("sDepth", "3D-Tiefenwirkung", s.depth3dEnabled) + check("sHc", "Hoher Kontrast", s.highContrast) + check("sRm", "Reduzierte Bewegung", s.reducedMotion) + "</div>";
-  h += '<div class="card"><h3>Erinnerungen</h3>' + check("sRem", "Lokale Erinnerungen (Vorsorge-Radar)", s.remindersEnabled)
-    + '<label class="fld">Vorlauf in Tagen (1–30)<input id="sLead" type="number" min="1" max="30" value="' + s.reminderLeadDays + '" /></label><p class="small">iOS plant lokale Mitteilungen für die nächsten 14 Tage um 09:00 Uhr auf Basis des Vorsorge-Radars.</p></div>';
+    + check("sDark", "Dunkles Design", s.darkMode !== false) + check("sHc", "Hoher Kontrast", s.highContrast) + check("sRm", "Reduzierte Bewegung", s.reducedMotion) + "</div>";
+  h += '<div class="card"><h3>Erinnerungen</h3>' + check("sRem", "An Fälliges erinnern", s.remindersEnabled)
+    + '<label class="fld">Vorlauf in Tagen (1–30)<input id="sLead" type="number" min="1" max="30" value="' + s.reminderLeadDays + '" /></label><p class="small">Mitteilung um 9 Uhr an Tagen, an denen etwas ansteht. Geplant für die nächsten 14 Tage.</p></div>';
   h += '<div class="card"><h3>Monatsbudget</h3>' + field("sBudget", "Budget pro Monat (€)", String(s.monthlyBudgetCents / 100).replace(".", ","), "text", 'inputmode="decimal"') + "</div>";
   h += '<div class="card"><h3>App-Sperre</h3>';
   if (s.appLockEnabled) {
@@ -1309,7 +1329,8 @@ function vaultDesign() {
     h += field("sPin", "Neue PIN (4–8 Ziffern)", "", "password", 'inputmode="numeric" maxlength="8"') + check("sBioNew", "Face ID / Biometrie erlauben", true) + '<button class="btn btn-primary" id="lockOn">App-Sperre aktivieren</button>';
   }
   h += "</div>";
-  h += '<div class="card"><h3>Über TierAkte iOS</h3><p class="small">Version 1.0.0 · Bundle ID de.tierakte.ios · 100 % offline. Portierung von TierAkte Android v1.0.</p><button class="btn btn-danger" id="wipe">Alle Daten löschen</button></div>';
+  h += '<div class="card"><h3>Datenschutz und Hilfe</h3><p class="small">TierAkte erhebt keine Daten: kein Konto, keine Werbung, keine Analyse. Alles bleibt auf diesem Gerät. TierAkte ersetzt keine tierärztliche Beratung.</p>'
+    + '<div class="row-wrap"><a class="btn" href="' + WEB + 'privacy.html" target="_blank" rel="noopener">Datenschutzerklärung</a><a class="btn" href="' + WEB + 'support.html" target="_blank" rel="noopener">Hilfe und Kontakt</a></div><p class="small">TierAkte ' + VERSION + '</p><button class="btn btn-danger btn-block" id="wipe">Alle Daten zurücksetzen</button></div>';
   return h;
 }
 
@@ -1320,10 +1341,10 @@ function bindVault(c) {
   const q = (id) => c.querySelector("#" + id);
   if (q("camOcr2")) q("camOcr2").onclick = () => startOcr("camera");
   if (q("galOcr2")) q("galOcr2").onclick = () => startOcr("gallery");
-  on("[data-deldoc]", (b) => { state.documents.find((d) => d.id === Number(b.dataset.deldoc)).isDeleted = true; changed("Dokument in den Papierkorb verschoben."); });
+  on("[data-deldoc]", (b) => { state.documents.find((d) => d.id === Number(b.dataset.deldoc)).isDeleted = true; changed("Dokument in den Papierkorb verschoben.", true); });
   on("[data-docview]", (b) => { const d = state.documents.find((x) => x.id === Number(b.dataset.docview)); showTextDialog(d.title, (d.ocrSummary ? d.ocrSummary + "\n\n" : "") + (d.ocrRawText || "(kein OCR-Text)")); });
   on("[data-restore]", (b) => { const [k, id] = b.dataset.restore.split(":"); const item = state[TRASH_MAP[k]].find((x) => x.id === Number(id)); if (item) item.isDeleted = false; changed("Wiederhergestellt."); });
-  on("[data-purge]", (b) => { const [k, id] = b.dataset.purge.split(":"); state[TRASH_MAP[k]] = state[TRASH_MAP[k]].filter((x) => x.id !== Number(id)); changed("Endgültig gelöscht."); });
+  on("[data-purge]", (b) => { const [k, id] = b.dataset.purge.split(":"); state[TRASH_MAP[k]] = state[TRASH_MAP[k]].filter((x) => x.id !== Number(id)); changed("Endgültig gelöscht.", true); });
   if (q("oSave")) q("oSave").onclick = () => { state.settings.ownerName = val("oName"); state.settings.ownerPhone = val("oPhone"); state.settings.ownerAddress = val("oAddr"); changed("Halterdaten für Notfallkarte & PDF gespeichert."); };
   if (q("csvExp2")) q("csvExp2").onclick = exportCsv;
   if (q("pdfExp")) q("pdfExp").onclick = async () => {
@@ -1335,6 +1356,26 @@ function bindVault(c) {
     const name = "TierAkte_Gesundheitsakte_" + isoDate() + ".pdf";
     await shareFile(name, bytesToBase64(bytes), "TierAkte Gesundheitsakte (PDF)", true);
     toast("PDF erstellt: " + name);
+  };
+  const restore = (payload, msg) => {
+    for (const k of BACKUP_LISTS) state[k] = payload[k];
+    let max = 0;
+    for (const k of LISTS) for (const x of state[k]) if (x.id > max) max = x.id;
+    state.nextId = max + 1;
+    seedDefaults(state);
+    state.settings.selectedPetId = 0;
+    changed(msg, true);
+  };
+  if (q("jsExport")) q("jsExport").onclick = () => {
+    const payload = { formatVersion: 1, appId: "de.tierakte.app", exportedAtEpochMs: Date.now() };
+    for (const k of BACKUP_LISTS) payload[k] = state[k];
+    shareFile("TierAkte_Daten_" + isoDate() + ".json", PetBackupManager.encodeJson(payload), "TierAkte Daten (JSON)");
+  };
+  if (q("jsImport")) q("jsImport").onclick = () => q("jsFile").click();
+  if (q("jsFile")) q("jsFile").onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try { restore(parsePlainBackup(await file.text()), "Daten eingelesen."); } catch (err) { toast("Einlesen fehlgeschlagen: " + err.message); }
   };
   if (q("bkExport")) q("bkExport").onclick = async () => {
     const pw = val("bkPw");
@@ -1359,19 +1400,13 @@ function bindVault(c) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const payload = await PetBackupManager.decryptBackup(bytes, val("bkPw"));
-      for (const k of BACKUP_LISTS) state[k] = payload[k];
-      let max = 0;
-      for (const k of LISTS) for (const x of state[k]) if (x.id > max) max = x.id;
-      state.nextId = max + 1;
-      seedDefaults(state);
-      state.settings.selectedPetId = 0;
-      changed("Backup erfolgreich wiederhergestellt.");
+      restore(payload, "Backup erfolgreich wiederhergestellt.");
     } catch (err) { toast("Wiederherstellung fehlgeschlagen: " + (err?.message || "Falsches Passwort oder Format")); }
   };
   on("[data-pal]", (b) => { state.settings.palette = b.dataset.pal; persist(); render(); });
   const toggle = (id, key, after) => { const el = q(id); if (el) el.onchange = () => { state.settings[key] = el.checked; persist(); if (after) after(); render(); }; };
-  toggle("sDark", "darkMode"); toggle("sDepth", "depth3dEnabled"); toggle("sHc", "highContrast"); toggle("sRm", "reducedMotion");
-  toggle("sRem", "remindersEnabled", rescheduleReminders);
+  toggle("sDark", "darkMode"); toggle("sHc", "highContrast"); toggle("sRm", "reducedMotion");
+  toggle("sRem", "remindersEnabled", () => rescheduleReminders(true));
   toggle("sBio", "biometricEnabled");
   if (q("sLead")) q("sLead").onchange = (e) => { state.settings.reminderLeadDays = Math.min(30, Math.max(1, Math.round(num(e.target.value, 7)))); persist(); render(); rescheduleReminders(); };
   if (q("sBudget")) q("sBudget").onchange = (e) => { state.settings.monthlyBudgetCents = Math.max(0, Math.round(num(e.target.value, 150) * 100)); changed("Monatsbudget gespeichert."); };
@@ -1392,9 +1427,16 @@ function bindVault(c) {
   if (q("wipe")) q("wipe").onclick = () => {
     openModal('<h3>Alle Daten löschen?</h3><p class="small">Alle Tierprofile, Einträge, Dokumente und Einstellungen werden unwiderruflich entfernt.</p><div class="row-wrap"><button class="btn btn-danger" id="wipeOk">Endgültig löschen</button><button class="btn" id="mCancel">Abbrechen</button></div>', () => {
       document.getElementById("mCancel").onclick = closeModal;
-      document.getElementById("wipeOk").onclick = () => { localStorage.removeItem("tierakte.state.v1"); location.reload(); };
+      document.getElementById("wipeOk").onclick = () => { resetAll(); };
     });
   };
+}
+
+async function resetAll() {
+  try { const p = await Cap.LocalNotifications?.getPending(); if (p?.notifications?.length) await Cap.LocalNotifications.cancel({ notifications: p.notifications.map((n) => ({ id: n.id })) }); } catch {}
+  try { await Native?.setPrivacy?.({ on: false }); } catch {}
+  clearState();
+  location.reload();
 }
 
 // ---------- Start ----------
@@ -1403,3 +1445,5 @@ rescheduleReminders();
 try { Native?.setPrivacy?.({ on: Boolean(state.settings.appLockEnabled) }); } catch {}
 if (locked && state.settings.biometricEnabled) setTimeout(biometricUnlock, 400);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && state.settings.appLockEnabled) { locked = true; render(); } });
+// Zugriff für die automatischen Aufnahmen (ci/demo.js); im Store-Build ist __demo nie gesetzt.
+if (window.__demo) window.__ta = { D, allocId, createPetFromTemplate, get state() { return state; }, set state(v) { state = v; persist(); render(); }, go(t, k, i) { tab = t; if (k) sub[k] = i; render(); } };

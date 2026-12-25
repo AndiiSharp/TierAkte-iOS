@@ -1,5 +1,15 @@
 # Changelog — TierAkte iOS
 
+## v2.0.0 (2026-12-25)
+- Tagesroutine für Futter und Medikamente mit Serie und 14-Tage-Verlauf
+- Schnelleinträge ins Tagebuch
+- Suche über die ganze Akte
+- Rückgängig nach Abhaken und Löschen
+- Offener JSON-Export und -Import
+- Neue Gestaltung mit hellem und dunklem Design
+- Behoben: Rechner nutzen beim Öffnen die angezeigten Werte
+- Behoben: Erinnerungen werden für jeden Tag einzeln berechnet
+
 ## v1.0.0 (2026-12-24)
 - 1:1 Offline-Portierung von TierAkte Android v1.0
 - Cockpit mit Gesundheits-Score, Vorsorge-Radar, Schnellaktionen und 8 Meilensteinen

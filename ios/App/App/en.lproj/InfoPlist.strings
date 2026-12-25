@@ -1,3 +1,0 @@
-NSCameraUsageDescription = "TierAkte uses the camera to scan vaccination passes, vet invoices, food labels, and chip certificates locally via OCR.";
-NSPhotoLibraryUsageDescription = "TierAkte imports selected photos locally.";
-NSFaceIDUsageDescription = "Use Face ID to unlock TierAkte.";
