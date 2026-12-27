@@ -16,10 +16,20 @@
   D.park = () => { fg.style.top = '115%'; };
   D.text = (t, root = document) => [...root.querySelectorAll('button,a,label')].filter((b) => b.getClientRects().length && b.innerText.trim().toLowerCase().includes(t.toLowerCase())).sort((a, b) => a.innerText.length - b.innerText.length)[0];
   D.scroll = async (dy, ms = 900) => { const s = document.querySelector('.scroll'), y0 = s.scrollTop, t0 = performance.now(); await new Promise((res) => { const f = (t) => { const k = Math.min(1, (t - t0) / ms), e = k < 0.5 ? 2 * k * k : 1 - (2 - 2 * k) ** 2 / 2; s.scrollTop = y0 + dy * e; k < 1 ? requestAnimationFrame(f) : res(); }; requestAnimationFrame(f); }); await wait(250); };
+  // Alle Bereiche nacheinander in Ruhe zeigen und jeweils bis zum Ende scrollen
+  D.tour = async () => {
+    const tabs = () => { const a = document.querySelectorAll('[data-tab]'); return a.length ? a : document.querySelectorAll('nav button'); };
+    for (let i = 0; i < tabs().length; i++) {
+      await D.tap(() => tabs()[i], 1500); D.park();
+      for (let k = 0; k < 4; k++) { const s = document.querySelector('.scroll'); if (!s || s.scrollTop + s.clientHeight >= s.scrollHeight - 8) break; await D.scroll(s.clientHeight * 0.75, 1100); await wait(900); }
+    }
+    await D.tap(() => tabs()[0], 2000); D.park();
+  };
   D.go = (self, video, prep) => addEventListener('load', async () => {
     try {
       await D.until(D.ready); await prep?.();
       if (D.mode === 'selftest') { await D.report(await self()); return; }
+      if (D.mode === 'review') { await wait(2500); await video(); await D.tour(); D.done = true; return; }
       if (D.mode === 'video') { await D.mark(true, '#ff00ff'); await wait(2500); D.mark(false); await video(); D.park(); await D.mark(true, '#00ff00'); D.done = true; }
     } catch (e) { errs.push(String(e?.stack || e)); await D.report({ ok: false }); }
   });
@@ -70,5 +80,5 @@
     await wait(1000); await D.tap('[data-routine]', 1300); await D.tap('[data-routine]', 1100); D.park(); await D.scroll(520, 1200); await wait(500); await D.scroll(-520, 500);
     await D.tap(tab(1), 1000); await D.tap(() => D.text('Impfpass'), 1200); await D.tap(tab(2), 1100); D.park(); await D.scroll(260, 900); await wait(500);
     await D.tap(tab(3), 1100); D.park(); await D.scroll(320, 900); await D.tap(tab(4), 1300); await D.tap(() => D.text('Erste Hilfe'), 1200); await D.tap(tab(0), 1500);
-  }, async () => { if (D.mode === 'video') D.seed(); });
+  }, async () => { if (D.mode !== 'selftest') D.seed(); });
 })();
